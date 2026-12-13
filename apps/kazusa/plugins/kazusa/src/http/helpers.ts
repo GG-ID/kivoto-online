@@ -1,4 +1,6 @@
+import { createReadStream } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { pipeline } from "node:stream/promises";
 import { timingSafeEqual } from "node:crypto";
 import {
   deploymentRole,
@@ -29,6 +31,30 @@ export async function readJsonBody(
   });
   if (!result.ok) throw new Error(result.error);
   return result.value;
+}
+
+/** A request's whole body as bytes; a `RangeError` past `limit`. */
+export async function readBytes(
+  req: IncomingMessage,
+  limit: number,
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+    size += piece.length;
+    if (size > limit) throw new RangeError("too large");
+    chunks.push(piece);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * A file into a response whose head is written. One closed early stops the read
+ * and frees the file, which `.pipe` alone leaves open.
+ */
+export function sendFile(res: ServerResponse, file: string): Promise<void> {
+  return pipeline(createReadStream(file), res);
 }
 
 export function sendJson(

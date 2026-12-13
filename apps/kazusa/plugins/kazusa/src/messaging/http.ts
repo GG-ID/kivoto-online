@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   ChatSettingsPayloadSchema,
   OpenGroupPayloadSchema,
+  SentPictureSendPayloadSchema,
   type Agent,
   type AgentsResponse,
   type CharacterStatus,
@@ -16,6 +17,7 @@ import {
   type ObservedChatsResponse,
   type OpenGroupResponse,
   type SendResponse,
+  type SentPictureSendResponse,
   type StreamEvent,
 } from "@kazusa/client";
 import {
@@ -42,6 +44,8 @@ import {
 } from "./messaging.ts";
 import { WatchingError, type Actor, type Player } from "../player.ts";
 import { shutdownSignal } from "../shutdown.ts";
+import type { SentPictures } from "../sent-pictures/register.ts";
+import { parseSentPictureName } from "../sent-pictures/store.ts";
 
 const HISTORY = z.object({
   chatId: z.string().min(1),
@@ -117,6 +121,8 @@ export function registerMessagingHttp(
     readonly getStatuses?: () => Promise<Record<string, CharacterStatus>>;
     /** Serve `/kazusa/observe/*`: reading chats the player isn't in. */
     readonly observer?: boolean;
+    /** Serve `/kazusa/sent-picture/send`, describing each picture first. */
+    readonly pictures?: SentPictures;
   },
 ): void {
   const getConfig = () => currentConfig(api);
@@ -327,6 +333,57 @@ export function registerMessagingHttp(
       status: result.status,
     } satisfies SendResponse);
   });
+  const pictures = options?.pictures;
+  if (pictures)
+    route("sent-picture/send", "POST", async (req, res) => {
+      const { picture, caption, requestId, ...where } =
+        SentPictureSendPayloadSchema.parse(await readJsonBody(req));
+      const ref = parseSentPictureName(picture);
+      if (!ref) throw new Error("No such picture.");
+      const { actor, target } = await actorFor(where);
+      // A retry keeps the words it was sent with: described again, they could
+      // differ, and the retry would no longer match what was sent.
+      const earlier = await messaging.acceptedSend(actor.id, requestId);
+      const text =
+        earlier?.type === "picture" &&
+        earlier.picture?.id === ref.id &&
+        earlier.picture.ext === ref.ext
+          ? earlier.text
+          : await pictures.describe(ref, caption);
+      const byPlayer = actor.id !== operator.id;
+      const result = await messaging.send(
+        actor.id,
+        actor.name,
+        { ...target, requestId, type: "picture", picture: ref, text },
+        undefined,
+        roster(),
+        byPlayer,
+      );
+      // Its words go in the same request, so they follow it into the chat it
+      // went to, said by whoever sent it, even if the player switches meanwhile.
+      const words = caption?.trim();
+      const said = words
+        ? await messaging.send(
+            actor.id,
+            actor.name,
+            {
+              sessionKey: result.sessionKey,
+              requestId: `${requestId}:caption`,
+              text: words,
+            },
+            undefined,
+            roster(),
+            byPlayer,
+          )
+        : undefined;
+      sendJson(res, 200, {
+        chatId: result.chatId,
+        sessionKey: result.sessionKey,
+        message: result.message,
+        status: result.status,
+        ...(said ? { caption: said.message } : {}),
+      } satisfies SentPictureSendResponse);
+    });
   route("chats/manage", "POST", async (req, res) => {
     const params = MANAGE_CHAT.parse(await readJsonBody(req));
     const actor = await player.playing();
