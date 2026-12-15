@@ -1674,7 +1674,7 @@ describe("paced speech", () => {
       speech(["One", "Two"]),
       undefined,
       undefined,
-      "alice",
+      true,
     );
     // No typing, though the world is paused: both go out at once.
     expect((await result).status).toBe("delivered");
@@ -1995,6 +1995,27 @@ describe("paced speech", () => {
     });
     expect(await next).toMatchObject({ status: "interrupted", said: [] });
     expect(texts(h.retained)).toEqual(["A", "B", "C", "D"]);
+  });
+
+  it("sends the console's line at once, past a send its face is still typing", async () => {
+    const h = setup();
+    h.setSpeed(0.000_001);
+    const typing = h.messaging.speak("alice", "ALICE", speech(["A"], "slow"));
+    await vi.waitFor(() =>
+      expect(h.messaging.getComposingChats("alice")).not.toEqual([]),
+    );
+    const console = await h.messaging.speak(
+      "alice",
+      "ALICE",
+      speech(["B"], "console"),
+      undefined,
+      undefined,
+      true,
+    );
+    expect(console.status).toBe("delivered");
+    expect(texts(h.retained)).toEqual(["B"]);
+    h.setSpeed(1_000_000);
+    expect((await typing).status).toBe("delivered");
   });
 });
 

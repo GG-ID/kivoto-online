@@ -1,4 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { StatRecord } from "@kazusa/client";
@@ -7,6 +13,7 @@ import type { LocationRecord } from "../location/location.ts";
 import type { FamiliarityRecord } from "../memory/familiarity.ts";
 import type { StateStore } from "../state.ts";
 import { playAsMigration, type PlayAsDeps } from "./0082-play-as.ts";
+import { aronaInWorldMigration } from "./0151-arona-in-world.ts";
 import { runMigrations, type MigrationRecord } from "./index.ts";
 
 function memory<T>(initial: Record<string, T> = {}): StateStore<T> & {
@@ -166,5 +173,55 @@ describe("0082-play-as", () => {
     }).run;
     expect(await run()).toBeUndefined();
     expect(deps.stats.values.get("ann")?.toward).toHaveProperty("user:sensei");
+  });
+});
+
+describe("0151-arona-in-world", () => {
+  const workspace = () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "kazusa-arona-"));
+    for (const file of ["IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md"])
+      writeFileSync(path.join(dir, file), file);
+    mkdirSync(path.join(dir, ".agents/skills/kazusa"), { recursive: true });
+    return dir;
+  };
+
+  it("takes the old system agent's card, rules and operator notes from her", async () => {
+    const dir = workspace();
+    const did = await aronaInWorldMigration({
+      face: () => "arona",
+      workspaceOf: () => dir,
+      hasPage: () => true,
+      keepModel: async (id) => id === "arona",
+    }).run();
+    expect(did).toBe(
+      "arona lives in the world: their IDENTITY.md, SOUL.md, USER.md, .agents went; the console keeps their model",
+    );
+    expect(readdirSync(dir)).toEqual(["MEMORY.md"]);
+  });
+
+  it("leaves a character with no page of theirs their card, not their model", async () => {
+    const dir = workspace();
+    expect(
+      await aronaInWorldMigration({
+        face: () => "arona",
+        workspaceOf: () => dir,
+        hasPage: () => false,
+        keepModel: async () => true,
+      }).run(),
+    ).toBe("arona lives in the world: the console keeps their model");
+    expect(readdirSync(dir)).toHaveLength(5);
+  });
+
+  it("does nothing while the console wears nobody", async () => {
+    expect(
+      await aronaInWorldMigration({
+        face: () => undefined,
+        workspaceOf: () => {
+          throw new Error("not asked");
+        },
+        hasPage: () => true,
+        keepModel: async () => true,
+      }).run(),
+    ).toBeUndefined();
   });
 });

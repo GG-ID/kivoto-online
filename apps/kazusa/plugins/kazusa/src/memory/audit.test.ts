@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { auditWorld, workspacesBeside } from "./audit.ts";
+import { auditWorld, workspacesBeside, workspacesIn } from "./audit.ts";
 import { WorldModel } from "./knowledge.ts";
 import { parsePage, type Page } from "./page.ts";
 
@@ -41,7 +41,9 @@ describe("auditWorld", () => {
     expect(audit.knowNobody).toEqual(["bo", "cy", "ghost"]);
     expect(audit.knownByNobody).toEqual(["ann", "cy", "ghost"]);
     expect(audit.socialGroups).toEqual([["ann", "bo"], ["cy"], ["ghost"]]);
-    expect(audit.agentsWithoutCard).toEqual(["ghost", "admin"]);
+    // The console is no one in the world: it has no card to miss.
+    expect(audit.agentsWithoutCard).toEqual(["ghost"]);
+    expect(audit.counts.agents).toBe(4);
     expect(audit.mapRoots).toEqual({ hall: 2 });
   });
 
@@ -53,6 +55,8 @@ describe("auditWorld", () => {
     }
     mkdirSync(path.join(root, "empty"));
     expect(workspacesBeside(path.join(root, "admin"))).toEqual(["admin", "bo"]);
+    // Before anyone is registered: the folder itself.
+    expect(workspacesIn(root)).toEqual(["admin", "bo"]);
     rmSync(root, { recursive: true });
   });
 });

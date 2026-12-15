@@ -20,7 +20,6 @@ export const AgentSchema = z.object({
   id: z.string(),
   name: z.string(),
   avatarUrl: z.string().optional(),
-  isSystemAgent: z.boolean().optional(),
 });
 export type Agent = z.infer<typeof AgentSchema>;
 
@@ -459,7 +458,7 @@ export const DomainSchema = z.enum([
   "desires",
   "stage",
   "models",
-  "profile",
+  "general",
   "wiki",
   "brain",
   "usage",
@@ -533,7 +532,18 @@ export const WorldMetaSchema = z.object({
       notes: z.string().optional(),
       /** Where to read about it: the release's page. */
       url: z.string().optional(),
-      systemAgent: z.string(),
+    })
+    .optional(),
+  /**
+   * The system agent, the operator's console. Absent for a visitor, and in a
+   * world without one.
+   */
+  console: z
+    .object({
+      /** Who it is in its chat: the character it wears, or itself. */
+      member: z.string(),
+      /** Its own agent, whose brain answers there. */
+      agent: z.string(),
     })
     .optional(),
 });
@@ -588,7 +598,8 @@ export const WorldPackageSchema = z.looseObject({
   kazusa: z.looseObject({
     /** How the setup guide lists a template, when not by its `displayName`. */
     title: z.string().optional(),
-    systemAgent: z.string(),
+    /** Who the system agent appears as: a character's id; absent, nobody. */
+    systemAgent: z.string().optional(),
     /**
      * The group picked to start with: one its characters' pages name in
      * `groups`.
@@ -1102,8 +1113,8 @@ export const VoiceModelOptionSchema = RoleModelOptionSchema.extend({
    */
   library: z.string().url().optional(),
   /**
-   * Where a character's voice on it is kept, when not its provider: a
-   * provider whose models are other makers' (OpenRP) keeps one per maker,
+   * Where a character's voice on it is kept, when not its provider: a provider
+   * whose models are other makers' (OpenRP) keeps one per maker,
    * `openrp/elevenlabs`.
    */
   keptAs: z.string().optional(),
@@ -1210,9 +1221,7 @@ export const VoiceResponseSchema = z.object({
   /** How they speak, in words, given with every line where a model takes it. */
   style: z.string().optional(),
   /** Their picked voices, by where each is kept (a model's `keptAs`). */
-  picks: z.array(
-    z.object({ kept: z.string(), voice: CharacterVoiceSchema }),
-  ),
+  picks: z.array(z.object({ kept: z.string(), voice: CharacterVoiceSchema })),
 });
 export type VoiceResponse = z.infer<typeof VoiceResponseSchema>;
 
@@ -1230,8 +1239,8 @@ export type VoicePickPayload = z.infer<typeof VoicePickPayloadSchema>;
 export const RECORDING = "recording";
 
 /**
- * POST /kazusa/voice/delete: one of their voices, by where the pick is kept,
- * or `RECORDING`.
+ * POST /kazusa/voice/delete: one of their voices, by where the pick is kept, or
+ * `RECORDING`.
  */
 export const VoiceRemovePayloadSchema = z.object({
   id: z.string().min(1),
@@ -1321,22 +1330,42 @@ export type EmbeddingModelSelectPayload = z.infer<
 >;
 
 /**
- * GET /kazusa/profile: the person at the keyboard, as the system agent knows
- * them. Only `about` can be edited; it is how she addresses them.
+ * GET /kazusa/general: the world's own settings, kept in its `package.json`
+ * under the same names.
  */
-export const ProfileResponseSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  /** What the system agent knows of them (her `USER.md`). */
-  about: z.string(),
+export const GeneralSettingsSchema = z.object({
+  /** What people call the world (`displayName`, else `name`). */
+  displayName: z.string(),
+  description: z.string(),
+  /** The release it is: set when the world is published, read-only here. */
+  version: z.string().optional(),
+  /** Who the system agent appears as; `null`, nobody. Never the one played. */
+  systemAgent: z.string().nullable(),
+  /** Who a new game plays at first; `null`, nobody. */
+  defaultUserCharacter: z.string().nullable(),
+  /**
+   * Groups whose members start active in a new game: `defaultGroup` and
+   * `defaultGroups` together, as a page id or name.
+   */
+  defaultGroups: z.array(z.string()),
+  /** Who else starts active in a new game. */
+  defaultCharacters: z.array(z.string()),
 });
-export type ProfileResponse = z.infer<typeof ProfileResponseSchema>;
+export type GeneralSettings = z.infer<typeof GeneralSettingsSchema>;
 
-/** POST /kazusa/profile/save. Answers with the new profile. */
-export const ProfileSavePayloadSchema = z.object({
-  about: z.string().max(20_000),
-});
-export type ProfileSavePayload = z.infer<typeof ProfileSavePayloadSchema>;
+/** POST /kazusa/general/save: what changes. Answers with all of it. */
+export const GeneralSettingsSavePayloadSchema = GeneralSettingsSchema.omit({
+  version: true,
+})
+  .extend({
+    displayName: z.string().trim().min(1).max(120),
+    description: z.string().max(2_000),
+    defaultGroups: z.array(z.string().trim().min(1)),
+  })
+  .partial();
+export type GeneralSettingsSavePayload = z.infer<
+  typeof GeneralSettingsSavePayloadSchema
+>;
 
 /** POST /kazusa/model. Omit `agentId` for world defaults; `null` inherits. */
 export const ModelSelectPayloadSchema = z.object({
@@ -1587,7 +1616,6 @@ export const CharacterSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
   kind: CharacterKindSchema,
-  isSystemAgent: z.boolean().optional(),
   avatarUrl: z.string().optional(),
   /**
    * The portrait the figure rests in (`GET /kazusa/portrait`), as `default` of

@@ -1,9 +1,10 @@
 "use client";
 
 import type { CharacterSummary } from "@kazusa/client";
-import { EyeIcon, SquarePenIcon } from "lucide-react";
+import { EyeIcon, SquarePenIcon, TerminalIcon } from "lucide-react";
 import { parseAsStringLiteral, useQueryStates } from "nuqs";
 import { useMemo, useState } from "react";
+import { useAccess } from "@/hooks/use-access";
 import { useCharacters } from "@/hooks/use-characters";
 import { useSimNow } from "@/hooks/use-clock";
 import { useChats } from "@/hooks/use-chats";
@@ -37,7 +38,7 @@ import { NO_FAVORITES } from "../characters/favorites";
 import { Segmented, SegmentedItem } from "@/ui/segmented";
 import { chatIcon } from "../entities/chat-meta";
 import { CharacterAvatar } from "../characters/character-avatar";
-import { chatsParsers } from "./search-params";
+import { CONSOLE_DM, chatsParsers } from "./search-params";
 import { NewChat } from "./new-chat";
 import { conversationParsers, conversationPatch } from "./open";
 
@@ -64,7 +65,8 @@ interface Row {
  * carry an eye.
  */
 export function ChatList({ onNavigated }: { onNavigated?: () => void }) {
-  const { player } = useSources();
+  const { player, world } = useSources();
+  const { canManage } = useAccess();
   const selfOf = useSelfIn();
   const { canAct } = usePlay();
   const { chats: mine, isLoading, error, reload } = useChats();
@@ -160,6 +162,17 @@ export function ChatList({ onNavigated }: { onNavigated?: () => void }) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
+          {canManage && world?.console ? (
+            <IconButton
+              label="Console"
+              title="Console"
+              onClick={() =>
+                void setParams({ "chats.id": null, "chats.dm": CONSOLE_DM })
+              }
+            >
+              <TerminalIcon aria-hidden />
+            </IconButton>
+          ) : null}
           <IconButton
             label="New chat"
             title={canAct ? "New chat" : "Play as someone to start a chat"}
@@ -318,6 +331,11 @@ function ChatRow({
       title={
         <span className="flex items-baseline gap-2">
           <span className="min-w-0 flex-1 truncate">{chat.name}</span>
+          {chat.members.some((id) => id.startsWith("user:")) ? (
+            <span className="shrink-0 rounded-full bg-ui-tint px-1.5 py-px text-[0.625rem] font-extrabold tracking-wide text-ui-soft uppercase">
+              Admin
+            </span>
+          ) : null}
           {last && now ? (
             <span className="shrink-0 text-xs font-semibold text-ui-soft tabular-nums">
               {formatListTimestamp(last.timestamp, now)}

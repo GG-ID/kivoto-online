@@ -1,3 +1,4 @@
+import { castOf, createConsole } from "../console.ts";
 import { existsSync, readFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import { homedir } from "node:os";
@@ -65,7 +66,12 @@ import { lintMap } from "../location/world.ts";
 import { renameCards, renamedText } from "../location/pages.ts";
 import type { PlaceEdits } from "../location/register.ts";
 import { readFrontmatter } from "../markdown/frontmatter.ts";
-import { auditWorld, workspacesBeside, type WorldAudit } from "./audit.ts";
+import {
+  auditWorld,
+  workspacesBeside,
+  workspacesIn,
+  type WorldAudit,
+} from "./audit.ts";
 import { lintPersonal, lintWorld, type LintFinding } from "./lint.ts";
 import { composePage, splitPage, withMembership } from "./form.ts";
 import {
@@ -261,6 +267,11 @@ export interface EpisodeWithin {
    * searched by vector too, alongside the stimulus alone.
    */
   readonly context?: readonly string[];
+  /**
+   * The brain whose turn this is, when not theirs (the console wearing them):
+   * what that turn shows is left out.
+   */
+  readonly brain?: string;
 }
 
 /** An embedder and the key its vectors are kept under (`vectors`). */
@@ -395,7 +406,7 @@ export function registerMemory(
     readonly episodes?: (
       agentId: string,
       query: Omit<EpisodeQuery, "hidden">,
-      options?: { readonly budget?: number },
+      options?: { readonly budget?: number; readonly brain?: string },
     ) => readonly Episode[];
   },
 ): MemoryService {
@@ -646,9 +657,13 @@ export function registerMemory(
   const castIds = (): { ids: string[]; systemAgent?: string } => {
     const live = currentConfig(api);
     const systemAgent = live.agents?.defaults?.systemAgent?.agentId;
-    const onDisk = systemAgent
-      ? workspacesBeside(workspaceOf(systemAgent))
-      : [];
+    // The console's workspace is outside `workspaces/`: anyone in the cast's
+    // is beside everyone else's, and before the first is registered, the
+    // world's own `workspaces/` (where character creation writes).
+    const anchor = castOf(live)[0];
+    const onDisk = anchor
+      ? workspacesBeside(workspaceOf(anchor))
+      : workspacesIn(path.resolve("workspaces"));
     return {
       ids: [
         ...new Set([...Object.keys(live.agents?.entries ?? {}), ...onDisk]),
@@ -671,11 +686,14 @@ export function registerMemory(
    * so the wiki still comes to mind.
    */
   const chatsOf =
-    (agentId: string): ChatReader =>
+    (agentId: string, brain?: string): ChatReader =>
     (who, query, options) => {
       if (!deps.episodes) return [];
       try {
-        return deps.episodes(who, query, options);
+        return deps.episodes(who, query, {
+          ...options,
+          ...(brain ? { brain } : {}),
+        });
       } catch (error) {
         warn(`Memory: could not recall ${agentId}'s chats: ${String(error)}`);
         return [];
@@ -718,7 +736,7 @@ export function registerMemory(
       const within = options?.episodes;
       const { entities, episodes } = recollect(
         index,
-        within ? chatsOf(request.agentId) : undefined,
+        within ? chatsOf(request.agentId, within.brain) : undefined,
         { ...planned, familiarity: familiar },
         embedded
           ? {
@@ -862,9 +880,11 @@ export function registerMemory(
     },
   };
 
+  const systemConsole = createConsole(api);
+  /** Who calls: the console remembers as who it wears. */
   const toolAgent = (context: { agentId?: string }): string => {
     if (!context.agentId) throw new Error("No character is calling this.");
-    return context.agentId;
+    return systemConsole.speaksAs(context.agentId);
   };
   const simDate = (): string =>
     new Date(deps.clock.time()).toISOString().slice(0, 10);

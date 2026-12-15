@@ -21,7 +21,11 @@ export interface WorldAudit {
 
 /** The characters written next to this workspace, registered or not. */
 export function workspacesBeside(workspace: string): string[] {
-  const root = path.dirname(workspace);
+  return workspacesIn(path.dirname(workspace));
+}
+
+/** The characters written in this folder of workspaces, registered or not. */
+export function workspacesIn(root: string): string[] {
   if (!existsSync(root)) return [];
   return readdirSync(root, { withFileTypes: true })
     .filter(
@@ -42,9 +46,9 @@ export function auditWorld(
   systemAgent?: string,
 ): WorldAudit {
   const pages = [...world.pages.values()];
-  const counts: Record<string, number> = { agents: agents.length };
-  for (const page of pages) counts[page.kind] = (counts[page.kind] ?? 0) + 1;
   const cast = agents.filter((id) => id !== systemAgent);
+  const counts: Record<string, number> = { agents: cast.length };
+  for (const page of pages) counts[page.kind] = (counts[page.kind] ?? 0) + 1;
   const edges = new Map<string, Set<string>>(cast.map((id) => [id, new Set()]));
   const known = new Set<string>();
   const knowNobody: string[] = [];
@@ -93,7 +97,7 @@ export function auditWorld(
   }
   return {
     counts,
-    agentsWithoutCard: agents.filter(
+    agentsWithoutCard: cast.filter(
       (id) => world.pages.get(id)?.kind !== "person",
     ),
     knowNobody,
