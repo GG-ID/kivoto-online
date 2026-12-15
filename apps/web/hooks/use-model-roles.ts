@@ -1,12 +1,15 @@
 "use client";
 
 import { useCallback } from "react";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import { toast } from "@/ui/toast";
 import type {
   DecisionModelsResponse,
   EmbeddingModelsResponse,
   PictureModelsResponse,
+  VoiceModelsResponse,
+  VoiceSettings,
+  VoiceSettingsPayload,
 } from "@kazusa/client";
 import {
   DECISION_MODELS_KEY,
@@ -19,6 +22,15 @@ import {
   selectEmbeddingModel,
   selectPictureModel,
 } from "@/lib/source/models/http";
+import {
+  fetchVoiceModels,
+  fetchVoiceSettings,
+  saveVoiceSettings,
+  selectVoiceModel,
+  VOICE_CAST_KEY,
+  VOICE_MODELS_KEY,
+  VOICE_SETTINGS_KEY,
+} from "@/lib/source/voice/http";
 import { useAccess } from "@/hooks/use-access";
 import { useSources } from "@/lib/source/provider";
 
@@ -32,7 +44,8 @@ export function isRoleModelsKey(key: unknown): boolean {
     Array.isArray(key) &&
     (key[0] === DECISION_MODELS_KEY ||
       key[0] === EMBEDDING_MODELS_KEY ||
-      key[0] === PICTURE_MODELS_KEY)
+      key[0] === PICTURE_MODELS_KEY ||
+      key[0] === VOICE_MODELS_KEY)
   );
 }
 
@@ -107,4 +120,45 @@ export function usePictureModels() {
     selectPictureModel,
     "Couldn't change the picture model",
   );
+}
+
+/** What speaks characters' lines aloud. */
+export function useVoiceModels() {
+  return useRole<VoiceModelsResponse>(
+    VOICE_MODELS_KEY,
+    fetchVoiceModels,
+    selectVoiceModel,
+    "Couldn't change the voice model",
+  );
+}
+
+/** How lines are spoken: their language, and whether they're translated. */
+export function useVoiceSettings() {
+  const { resolved } = useSources();
+  const { canManage } = useAccess();
+  const enabled = canManage && resolved.models === "live";
+  const resource = useSWR<VoiceSettings, Error>(
+    enabled ? ([VOICE_SETTINGS_KEY] as const) : null,
+    () => fetchVoiceSettings(),
+    { revalidateOnFocus: false },
+  );
+  const { mutate } = resource;
+  const { mutate: refresh } = useSWRConfig();
+  const save = useCallback(
+    async (patch: VoiceSettingsPayload): Promise<boolean> => {
+      try {
+        await mutate(saveVoiceSettings(patch), { revalidate: false });
+        // Whether lines are said unasked comes with the cast.
+        await refresh([VOICE_CAST_KEY]);
+        return true;
+      } catch (error) {
+        toast.error("Couldn't change how lines are spoken", {
+          description: describe(error),
+        });
+        return false;
+      }
+    },
+    [mutate, refresh],
+  );
+  return { enabled, data: resource.data, error: resource.error, save };
 }
