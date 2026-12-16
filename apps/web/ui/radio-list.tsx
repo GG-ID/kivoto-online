@@ -1,7 +1,7 @@
 "use client";
 
 import { Radio, RadioGroup, RadioIndicator } from "@ui-sdk/react/radio";
-import { useId, type ReactNode } from "react";
+import { useId, type ComponentProps, type ReactNode } from "react";
 import { cx } from "./cx";
 
 /** One choice from a short list, each option a full-width row. */
@@ -89,6 +89,67 @@ export function RadioOption({
         </Radio>
       </span>
       {children}
+    </label>
+  );
+}
+
+/**
+ * A picture card in a radio group: `children` fill a rounded frame (the picked
+ * one outlined), `badge` sits in its corner, and `label` names it underneath.
+ * `labelClassName` can hide the name where something else already says it.
+ */
+export function RadioCard({
+  value,
+  label,
+  badge,
+  disabled,
+  className,
+  frameClassName,
+  labelClassName,
+  children,
+  ...rest
+}: Omit<ComponentProps<"label">, "children"> & {
+  value: string;
+  label: ReactNode;
+  badge?: ReactNode;
+  disabled?: boolean;
+  frameClassName?: string;
+  labelClassName?: string;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <label
+      {...rest}
+      className={cx(
+        "group/card flex min-h-0 min-w-0 cursor-pointer flex-col gap-2 has-data-[disabled]:cursor-not-allowed has-data-[disabled]:opacity-55",
+        className,
+      )}
+    >
+      <span
+        className={cx(
+          "relative isolate min-h-0 flex-1 overflow-hidden rounded-[1.625rem] bg-ui-tint group-has-focus-visible/card:outline-2 group-has-focus-visible/card:outline-offset-2 group-has-focus-visible/card:outline-ui-primary group-has-data-checked/card:ring-2 group-has-data-checked/card:ring-ui-primary",
+          frameClassName,
+        )}
+      >
+        {children}
+        {badge ? <span className="absolute top-3 right-3">{badge}</span> : null}
+      </span>
+      <span
+        id={`${id}-label`}
+        className={cx(
+          "truncate text-center text-sm text-ui-ink",
+          labelClassName,
+        )}
+      >
+        {label}
+      </span>
+      <Radio
+        value={value}
+        disabled={disabled}
+        aria-labelledby={`${id}-label`}
+        className="sr-only"
+      />
     </label>
   );
 }

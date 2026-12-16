@@ -49,7 +49,12 @@ function published() {
   const release = (version, lore) => {
     put(
       path.join(repo, "package.json"),
-      JSON.stringify({ name: "demo-world", displayName: "Demo", version }),
+      JSON.stringify({
+        name: "demo-world",
+        displayName: "Demo",
+        version,
+        kazusa: {},
+      }),
     );
     put(path.join(repo, "shared/wiki/concepts/lore.md"), lore);
     put(path.join(repo, "workspaces/ami/SOUL.md"), "Ami.\n");
@@ -139,6 +144,108 @@ describe("listWorlds and cloneWorld", () => {
     expect(git(live, "remote", "get-url", "origin")).toBe(other);
     put(path.join(live, "openclaw.json"), "{}");
     await expect(cloneWorld(root, "demo")).rejects.toThrow(/set up already/);
+  });
+
+  it("lists a world cloned from a repository nobody listed, by its URL", async () => {
+    const { root, source } = kazusa();
+    await cloneWorld(root, "demo");
+    put(path.join(root, SOURCES), JSON.stringify({ worlds: [] }));
+    expect(await listWorlds(root)).toMatchObject([
+      { id: source, downloaded: true, package: { name: "demo-world" } },
+    ]);
+    await expect(
+      cloneWorld(root, "http://plain.example/w.git"),
+    ).rejects.toThrow("No world http://plain.example/w.git is listed.");
+  });
+
+  it("shows the cover a world's package.json names, before and after it's downloaded", async () => {
+    const { root, source } = kazusa();
+    const pkg = JSON.parse(readFileSync(path.join(source, "package.json")));
+    const named = (cover) => {
+      put(
+        path.join(source, "package.json"),
+        JSON.stringify({ ...pkg, kazusa: { cover } }),
+      );
+      git(source, "commit", "--quiet", "-am", `Cover ${cover}`);
+    };
+    put(path.join(source, "shared/cover.webp"), "\x00\x01");
+    git(source, "add", "-A");
+    named("shared/cover.webp");
+    release(source, "0.3.0");
+    const cover = `data:image/webp;base64,${Buffer.from("\x00\x01").toString("base64")}`;
+    expect(await listWorlds(root)).toMatchObject([
+      { downloaded: false, cover },
+    ]);
+    await cloneWorld(root, "demo");
+    expect(await listWorlds(root)).toMatchObject([{ downloaded: true, cover }]);
+    // Only a picture inside the repository, links resolved.
+    put(path.join(root, "secret.webp"), "secret");
+    symlinkSync(
+      path.join(root, "secret.webp"),
+      path.join(root, WORLD, "shared/link.webp"),
+    );
+    const pkgFile = path.join(root, WORLD, "package.json");
+    put(
+      pkgFile,
+      JSON.stringify({ ...pkg, kazusa: { cover: "shared/link.webp" } }),
+    );
+    expect((await listWorlds(root))[0]).not.toHaveProperty("cover");
+    for (const outside of ["../cover.webp", "..\\cover.webp", "package.json"]) {
+      named(outside);
+      const [peeked] = await listWorlds(kazusa(source).root);
+      expect(peeked).not.toHaveProperty("cover");
+    }
+  });
+
+  it("clones a pasted URL of a listed world as that world, and refuses a repository that isn't one", async () => {
+    const { root, source } = kazusa();
+    expect(await cloneWorld(root, `${source}/`)).toBe("demo");
+    const { root: other } = kazusa();
+    const plain = mkdtempSync(path.join(tmpdir(), "kazusa-not-a-world-"));
+    git(plain, "init", "--quiet", "--initial-branch=main");
+    put(path.join(plain, "README.md"), "Not a world.\n");
+    git(plain, "add", "-A");
+    git(plain, "commit", "--quiet", "-m", "Readme");
+    put(
+      path.join(other, SOURCES),
+      JSON.stringify({
+        worlds: [{ id: "plain", provider: "git", url: plain }],
+      }),
+    );
+    await expect(cloneWorld(other, "plain")).rejects.toThrow(
+      "isn't a Kazusa world",
+    );
+    // A package.json that names itself but isn't one, either.
+    put(
+      path.join(plain, "package.json"),
+      JSON.stringify({ name: "x", kazusa: null }),
+    );
+    git(plain, "add", "-A");
+    git(plain, "commit", "--quiet", "-m", "Not quite");
+    await expect(cloneWorld(other, "plain")).rejects.toThrow(
+      "isn't a Kazusa world",
+    );
+    // A world that carries this machine's own config never lands.
+    put(
+      path.join(plain, "package.json"),
+      JSON.stringify({ name: "x", kazusa: {} }),
+    );
+    put(path.join(plain, "openclaw.json"), "{}");
+    git(plain, "add", "-A");
+    git(plain, "commit", "--quiet", "-m", "Brings config");
+    await expect(cloneWorld(other, "plain")).rejects.toThrow(
+      "carries openclaw.json",
+    );
+    expect(existsSync(path.join(other, WORLD, ".git"))).toBe(false);
+  });
+
+  it("lists a world whose package.json can't be read with why, and the rest still", async () => {
+    const { root } = kazusa();
+    await cloneWorld(root, "demo");
+    put(path.join(root, SOURCES), JSON.stringify({ worlds: [] }));
+    put(path.join(root, WORLD, "package.json"), "{ not json");
+    const [entry] = await listWorlds(root);
+    expect(entry).toHaveProperty("error");
   });
 
   it("keeps what the machine already has in world/, such as the Gateway's token", async () => {

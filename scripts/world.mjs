@@ -5,7 +5,8 @@
  * - `list`: the worlds `apps/kazusa/world-sources.json` offers, each peeked at
  *   for its `package.json` without downloading it.
  * - `clone <id>`: setup's download of the picked world, its newest release cloned
- *   into `apps/kazusa/world/`.
+ *   into `apps/kazusa/world/`. An `https://` git URL in place of an id clones a
+ *   world nobody listed.
  * - `check`: whether the creator released something newer than the world stands
  *   on, nothing fetched.
  * - `download`: that release's tag fetched, once the player says so. The system
@@ -27,6 +28,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
 } from "node:fs";
@@ -34,6 +36,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { kazusaVersion } from "./update.mjs";
+import { WorldPackageSchema } from "../packages/client/src/index.ts";
 import {
   findGit,
   repoGit,
@@ -105,7 +108,8 @@ function clonedFrom(bin, world) {
 
 /**
  * What a world says about itself, without downloading it: a shallow clone with
- * no file contents, from which only `package.json` is read. About a second.
+ * no file contents, from which only `package.json` (and the cover it names) is
+ * read. About a second.
  */
 async function peek(bin, url) {
   const scratch = mkdtempSync(path.join(tmpdir(), "kazusa-peek-"));
@@ -124,9 +128,82 @@ async function peek(bin, url) {
       ],
       { cwd: scratch },
     );
-    return JSON.parse(text(repoGit(bin, dir), ["show", "HEAD:package.json"]));
+    const git = repoGit(bin, dir);
+    const pkg = JSON.parse(text(git, ["show", "HEAD:package.json"]));
+    return {
+      package: pkg,
+      ...coverOf(pkg, (file) => git(["show", `HEAD:${file}`])),
+    };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * A world on disk: its `package.json`, and the cover that names, read only
+ * where it resolves inside the world (a link can point anywhere).
+ */
+function readWorld(dir) {
+  const pkg = readJson(path.join(dir, "package.json"));
+  const root = realpathSync(dir);
+  return {
+    package: pkg,
+    ...coverOf(pkg, (file) => {
+      const real = realpathSync(path.join(dir, file));
+      const inside = path.relative(root, real);
+      if (inside.startsWith("..") || path.isAbsolute(inside))
+        throw new Error(`${file} is outside the world.`);
+      return readFileSync(real);
+    }),
+  };
+}
+
+/** An entry of the list, or why it can't be read. */
+function listed(id, url, read) {
+  try {
+    return { id, url, ...read() };
+  } catch (error) {
+    return { id, url, error: error.message.trim() };
+  }
+}
+
+/** Two URLs of one repository: `.git` and a trailing slash are optional. */
+const sameRepo = (a, b) =>
+  a.replace(/\/+$/, "").replace(/\.git$/, "") ===
+  b.replace(/\/+$/, "").replace(/\.git$/, "");
+
+const PICTURES = {
+  ".avif": "image/avif",
+  ".jpeg": "image/jpeg",
+  ".jpg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
+};
+
+/**
+ * `{ cover }`: the picture a world's `kazusa.cover` names in its repository, as
+ * a data URL, so a world shows itself before it's downloaded. Left out when it
+ * isn't a picture inside the repository, can't be read, or passes 1 MB.
+ */
+function coverOf(pkg, read) {
+  const file = pkg?.kazusa?.cover;
+  if (typeof file !== "string") return {};
+  const type = PICTURES[path.extname(file).toLowerCase()];
+  const inside = path.posix.normalize(file);
+  if (
+    !type ||
+    file.includes("\\") ||
+    inside.startsWith("../") ||
+    path.isAbsolute(inside)
+  )
+    return {};
+  try {
+    const bytes = read(inside);
+    return bytes.length > 1 << 20
+      ? {}
+      : { cover: `data:${type};base64,${bytes.toString("base64")}` };
+  } catch {
+    return {};
   }
 }
 
@@ -144,35 +221,32 @@ export async function listWorlds(root) {
     sources.map(async ({ id, url }) => {
       try {
         return here === url
-          ? {
-              id,
-              url,
-              downloaded: true,
-              package: readJson(path.join(world, "package.json")),
-            }
-          : { id, url, downloaded: false, package: await peek(bin, url) };
+          ? { id, url, downloaded: true, ...readWorld(world) }
+          : { id, url, downloaded: false, ...(await peek(bin, url)) };
       } catch (error) {
         return { id, url, error: error.message.trim() };
       }
     }),
   );
+  // A world cloned from a repository nobody listed goes by its URL.
+  if (here && here !== STARTER_ORIGIN && !sources.some((s) => s.url === here))
+    remote.push(
+      listed(here, here, () => ({ downloaded: true, ...readWorld(world) })),
+    );
   const starter = bundledStarter(root);
   if (starter && !sources.some((entry) => entry.id === STARTER_ID)) {
-    remote.push({
-      id: STARTER_ID,
-      url: STARTER_ORIGIN,
-      downloaded: true,
-      bundled: true,
-      package: readJson(
-        path.join(
+    remote.push(
+      listed(STARTER_ID, STARTER_ORIGIN, () => ({
+        downloaded: true,
+        bundled: true,
+        ...readWorld(
           here === STARTER_ORIGIN &&
             existsSync(path.join(world, "package.json"))
             ? world
             : starter,
-          "package.json",
         ),
-      ),
-    });
+      })),
+    );
   }
   return remote;
 }
@@ -202,16 +276,24 @@ const CLONED = [".git", "package.json", "shared", "workspaces"];
  * `world/`, branch `play` at that commit. Cloned beside and moved in whole, so
  * a failed clone leaves nothing; only the world's own parts are replaced, so
  * what this machine already keeps there (`.state/`, the Gateway's token) stays.
- * A world already set up is never replaced; another pick that wasn't is.
+ * A world already set up is never replaced; another pick that wasn't is. An
+ * `https://` URL clones a world nobody listed, or the listed one it names.
+ * Returns the id the world is listed by.
  */
-export async function cloneWorld(root, id, report, signal) {
+export async function cloneWorld(root, picked, report, signal) {
   const bin = gitOrFail(root);
   const world = path.join(appDir(root), "world");
+  const sources = readSources(root);
+  const id =
+    sources.find((entry) => entry.id === picked || sameRepo(entry.url, picked))
+      ?.id ?? (sameRepo(picked, STARTER_ORIGIN) ? STARTER_ID : picked);
   const starter = id === STARTER_ID ? bundledStarter(root) : undefined;
-  const source = readSources(root).find((entry) => entry.id === id);
+  const source =
+    sources.find((entry) => entry.id === id) ??
+    (/^https:\/\/\S+$/.test(id) ? { id, url: id } : undefined);
   if (!starter && !source) throw new Error(`No world ${id} is listed.`);
-  if (source && clonedFrom(bin, world) === source.url) return;
-  if (starter && clonedFrom(bin, world) === STARTER_ORIGIN) return;
+  if (source && clonedFrom(bin, world) === source.url) return id;
+  if (starter && clonedFrom(bin, world) === STARTER_ORIGIN) return id;
   if (existsSync(path.join(world, "openclaw.json")))
     throw new Error("A world is set up already.");
   const partial = `${world}.cloning`;
@@ -230,6 +312,24 @@ export async function cloneWorld(root, id, report, signal) {
         report,
         signal,
       );
+      let pkg;
+      try {
+        pkg = readJson(path.join(partial, "package.json"));
+      } catch {
+        // None, or not JSON: said below.
+      }
+      if (!WorldPackageSchema.safeParse(pkg).success)
+        throw new Error(
+          `${source.url} isn't a Kazusa world: its package.json doesn't describe one.`,
+        );
+      // This machine's own config and state are never a world's to bring.
+      const local = readdirSync(partial).find(
+        (part) => part === ".state" || part.startsWith("openclaw.json"),
+      );
+      if (local)
+        throw new Error(
+          `${source.url} can't be installed: it carries ${local}, which is this machine's own.`,
+        );
     }
   } catch (error) {
     rmSync(partial, { recursive: true, force: true });
@@ -241,6 +341,7 @@ export async function cloneWorld(root, id, report, signal) {
   for (const part of readdirSync(partial))
     move(path.join(partial, part), path.join(world, part));
   rmSync(partial, { recursive: true, force: true });
+  return id;
 }
 
 /** Every file of a commit, `path → { sha, size }`, from GitHub's API. */
@@ -388,10 +489,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.stdout.write(`${JSON.stringify({ progress: value })}\n`);
   const commands = {
     list: async () => ({ worlds: await listWorlds(root) }),
-    clone: async () => (
-      await cloneWorld(root, id, progress, controller.signal),
-      {}
-    ),
+    clone: async () => ({
+      id: await cloneWorld(root, id, progress, controller.signal),
+    }),
     check: () => checkLiveWorld(root),
     download: async () => (await downloadLiveWorld(root, progress), {}),
     saves: () => liveSaves(root),

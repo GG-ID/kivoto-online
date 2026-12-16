@@ -224,6 +224,12 @@ or imply the role.
 - Nobody should mistake a concept for backend behavior, and each panel turns
   real on its own as its backend lands.
 
+**D11. A dependency earns its place, in writing.** Before adding a package, look
+for what already does the job: the platform, React, ui-sdk, and `ui/`. A new one
+must do something those can't and be used widely or centrally; copied-in
+component code counts too. Read `references/dependencies.md` before adding one,
+and record it there with its reason.
+
 ## 3. Shell layout
 
 ```text

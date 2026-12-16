@@ -219,6 +219,8 @@ export interface WorldOption {
   readonly bundled?: boolean;
   readonly title: string;
   readonly description: string;
+  /** Cover art: the picture its `package.json`'s `kazusa.cover` names. */
+  readonly cover?: string;
   /** Who the console is in its chat: who it wears, or itself. */
   readonly systemAgent: string;
   /** The cast; none means there's no cast to choose. */
@@ -241,6 +243,7 @@ export type ListedWorld =
       readonly id: string;
       readonly downloaded: boolean;
       readonly bundled?: boolean;
+      readonly cover?: string;
       readonly package: unknown;
     }
   | { readonly id: string; readonly error: string };
@@ -253,11 +256,12 @@ export type ListedWorld =
  */
 export interface Catalog {
   readonly list: () => Promise<readonly ListedWorld[]>;
+  /** Resolves to the id the world is listed by (a pasted URL may be one). */
   readonly download: (
     id: string,
     onProgress?: (progress: ScriptProgress) => void,
     signal?: AbortSignal,
-  ) => Promise<void>;
+  ) => Promise<string | void>;
 }
 
 const ListedSchema = z.object({
@@ -267,6 +271,7 @@ const ListedSchema = z.object({
         id: z.string(),
         downloaded: z.boolean(),
         bundled: z.boolean().optional(),
+        cover: z.string().optional(),
         package: z.unknown(),
       }),
       z.object({ id: z.string(), error: z.string() }),
@@ -290,6 +295,7 @@ export const scriptCatalog: Catalog = {
       signal,
     );
     if (!result.ok) throw new Error(result.error);
+    return z.object({ id: z.string() }).parse(result.value).id;
   },
 };
 
@@ -620,13 +626,16 @@ export function createSetup(
       console.warn(`Couldn't list the ${listed.id} world: ${listed.error}`);
       return undefined;
     }
-    if (listed.downloaded && !listed.bundled) return worldOption(listed.id);
+    const cover = listed.cover ? { cover: listed.cover } : {};
+    if (listed.downloaded && !listed.bundled)
+      return { ...(await worldOption(listed.id)), ...cover };
     const world = WorldPackageSchema.safeParse(listed.package).data;
     if (!world) return undefined;
     return {
       id: listed.id,
       downloaded: listed.downloaded,
       ...(listed.bundled ? { bundled: true } : {}),
+      ...cover,
       title: world.kazusa.title ?? world.displayName ?? world.name,
       description: world.description ?? "",
       systemAgent: world.kazusa.systemAgent ?? CONSOLE_ID,
@@ -640,7 +649,7 @@ export function createSetup(
     | {
         readonly id: string;
         readonly controller: AbortController;
-        readonly done: Promise<void>;
+        readonly done: Promise<string | void>;
       }
     | undefined;
   let progress: WorldDownload | undefined;
@@ -685,12 +694,13 @@ export function createSetup(
       if (active === current) current.controller.abort();
     };
     signal?.addEventListener("abort", onAbort, { once: true });
+    let listedAs: string | void;
     try {
-      await current.done;
+      listedAs = await current.done;
     } finally {
       signal?.removeEventListener("abort", onAbort);
     }
-    return worldOption(id);
+    return worldOption(listedAs || id);
   }
 
   async function status(): Promise<SetupStatus> {

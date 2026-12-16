@@ -598,6 +598,16 @@ export const WorldPackageSchema = z.looseObject({
   kazusa: z.looseObject({
     /** How the setup guide lists a template, when not by its `displayName`. */
     title: z.string().optional(),
+    /**
+     * The picture the setup guide shows for a template: a path in its
+     * repository, a PNG, JPEG, WebP or AVIF of at most 1 MB.
+     */
+    cover: z.string().optional(),
+    /**
+     * The world's display picture, square, as OpenRP shows a world's avatar: a
+     * path in its repository, like `cover`. Nothing shows it yet.
+     */
+    avatar: z.string().optional(),
     /** Who the system agent appears as: a character's id; absent, nobody. */
     systemAgent: z.string().optional(),
     /**
