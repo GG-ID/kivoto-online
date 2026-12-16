@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SYSTEM_AGENT_INCLUDE as SCRIPT_INCLUDE } from "../../../../scripts/system-agent.mjs";
 import { execFileSync } from "node:child_process";
 import {
@@ -271,6 +271,70 @@ describe("setup", () => {
     // Picked again (a reload): already there.
     await setup.prepare("cast-world");
     expect(catalog.cloned).toEqual(["cast-world"]);
+  });
+
+  it("fetches the first listed world ahead, once, and picking it waits on that fetch", async () => {
+    const catalog = folderCatalog(app);
+    const fetched: string[] = [];
+    let finish = () => {};
+    const setup = createSetupHere(app, {
+      ...catalog,
+      prefetch: async (id, onProgress) => {
+        fetched.push(id);
+        onProgress?.({ stage: "receiving", percent: 30 });
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+    await setup.status();
+    await setup.status();
+    const [first] = (await catalog.list()).filter(
+      (world) => !("error" in world) && !world.downloaded,
+    );
+    expect(fetched).toEqual([first.id]);
+
+    const picking = setup.prepare(first.id);
+    await vi.waitFor(() =>
+      expect(setup.downloads().progress).toMatchObject({ percent: 30 }),
+    );
+    expect(catalog.cloned).toEqual([]);
+    finish();
+    await picking;
+    expect(catalog.cloned).toEqual([first.id]);
+    expect(setup.downloads().progress).toBe(null);
+  });
+
+  it("stops a pick that waits on the fetch ahead when the download is cancelled", async () => {
+    const catalog = folderCatalog(app);
+    const setup = createSetupHere(app, {
+      ...catalog,
+      prefetch: () => new Promise<void>(() => {}),
+    });
+    await setup.status();
+    const [first] = (await catalog.list()).filter(
+      (world) => !("error" in world) && !world.downloaded,
+    );
+    const picking = setup.prepare(first.id);
+    await setup.cancelDownload();
+    await expect(picking).rejects.toThrow();
+    expect(catalog.cloned).toEqual([]);
+  });
+
+  it("fetches nothing ahead when the installer was told not to", async () => {
+    writeFileSync(
+      path.join(app, "install.json"),
+      JSON.stringify({ fetchAhead: false }),
+    );
+    const fetched: string[] = [];
+    const setup = createSetupHere(app, {
+      ...folderCatalog(app),
+      prefetch: async (id) => {
+        fetched.push(id);
+      },
+    });
+    await setup.status();
+    expect(fetched).toEqual([]);
   });
 
   it("downloads a world chosen without picking it first", async () => {

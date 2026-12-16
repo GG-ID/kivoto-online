@@ -8,7 +8,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -262,6 +262,11 @@ export interface Catalog {
     onProgress?: (progress: ScriptProgress) => void,
     signal?: AbortSignal,
   ) => Promise<string | void>;
+  /** Fetches a listed world into `library/` ahead of the pick. */
+  readonly prefetch?: (
+    id: string,
+    onProgress?: (progress: ScriptProgress) => void,
+  ) => Promise<void>;
 }
 
 const ListedSchema = z.object({
@@ -296,6 +301,15 @@ export const scriptCatalog: Catalog = {
     );
     if (!result.ok) throw new Error(result.error);
     return z.object({ id: z.string() }).parse(result.value).id;
+  },
+  prefetch: async (id, onProgress) => {
+    const result = await runScript(
+      "world.mjs",
+      ["prefetch", id],
+      0,
+      onProgress,
+    );
+    if (!result.ok) throw new Error(result.error);
   },
 };
 
@@ -654,7 +668,62 @@ export function createSetup(
     | undefined;
   let progress: WorldDownload | undefined;
 
+  /**
+   * The first listed world, fetched into `library/` from the moment setup is
+   * first shown: most players pick it, and the rest leave it for the system
+   * agent to learn from. Picking it waits on this instead of starting again.
+   */
+  type Ahead = {
+    readonly id: string;
+    done: Promise<void>;
+    progress?: WorldDownload;
+  };
+  let ahead: Ahead | undefined;
+  /** Picks waiting on `ahead`, each stoppable without stopping the fetch. */
+  const waitingOnAhead = new Set<AbortController>();
+
+  /** Off when the installer was told not to (`install.json`), else on. */
+  function fetchingAhead(): boolean {
+    try {
+      const choices = JSON.parse(
+        readFileSync(path.join(appDir, "install.json"), "utf8"),
+      ) as { fetchAhead?: unknown };
+      return choices.fetchAhead !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  function fetchAhead(listed: readonly ListedWorld[]): void {
+    if (ahead || !catalog.prefetch || existsSync(configFile)) return;
+    if (!fetchingAhead()) return;
+    const first = listed.find(
+      (world) => !("error" in world) && !world.downloaded && !world.bundled,
+    );
+    if (!first) return;
+    const running: Ahead = {
+      id: first.id,
+      done: Promise.resolve(),
+    };
+    running.done = catalog
+      .prefetch(
+        first.id,
+        tracking((download) => {
+          running.progress = download;
+        }),
+      )
+      .catch((error: unknown) => {
+        console.warn(
+          `Couldn't fetch ${first.id} ahead: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        // A later visit tries again.
+        if (ahead === running) ahead = undefined;
+      });
+    ahead = running;
+  }
+
   async function cancelDownload(): Promise<void> {
+    for (const wait of waitingOnAhead) wait.abort();
     const running = active;
     if (!running) return;
     running.controller.abort();
@@ -670,6 +739,26 @@ export function createSetup(
     signal?: AbortSignal,
   ): Promise<WorldOption> {
     if (active && active.id !== id) await cancelDownload();
+    if (ahead?.id === id) {
+      // Already on its way: its progress is this download's. Stopping the wait
+      // leaves the fetch running.
+      const wait = new AbortController();
+      const stop = () => wait.abort();
+      signal?.addEventListener("abort", stop, { once: true });
+      waitingOnAhead.add(wait);
+      try {
+        await Promise.race([
+          ahead.done,
+          new Promise((resolve) =>
+            wait.signal.addEventListener("abort", resolve, { once: true }),
+          ),
+        ]);
+      } finally {
+        waitingOnAhead.delete(wait);
+        signal?.removeEventListener("abort", stop);
+      }
+      wait.signal.throwIfAborted();
+    }
     let current = active;
     if (!current || current.id !== id || current.controller.signal.aborted) {
       const controller = new AbortController();
@@ -704,9 +793,11 @@ export function createSetup(
   }
 
   async function status(): Promise<SetupStatus> {
-    const worlds = (
-      await Promise.all((await catalog.list()).map(listedOption))
-    ).filter((option) => option !== undefined);
+    const listed = await catalog.list();
+    fetchAhead(listed);
+    const worlds = (await Promise.all(listed.map(listedOption))).filter(
+      (option) => option !== undefined,
+    );
     return {
       configured: existsSync(configFile),
       // Starting from scratch reads best as the last choice.
@@ -866,7 +957,10 @@ export function createSetup(
 
   /** How far the picked world's download has got, while one runs. */
   function downloads(): { readonly progress: WorldDownload | null } {
-    return { progress: progress ?? null };
+    return {
+      progress:
+        progress ?? (waitingOnAhead.size ? ahead?.progress : undefined) ?? null,
+    };
   }
 
   /**
