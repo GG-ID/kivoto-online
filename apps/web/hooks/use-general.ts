@@ -1,15 +1,18 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import type {
   GeneralSettings,
   GeneralSettingsSavePayload,
+  WorldPictureKind,
 } from "@kazusa/client";
 import {
   GENERAL_KEY,
   fetchGeneral,
+  removeWorldPicture,
   saveGeneral,
+  uploadWorldPicture,
 } from "@/lib/source/general/http";
 import { chatsKey } from "@/lib/source/chats/cache";
 import { useSources, WORLD_KEY } from "@/lib/source/provider";
@@ -27,17 +30,45 @@ export function useGeneral() {
   );
   const { mutate } = resource;
 
+  // One change at a time, each answer cached before the next is sent: every
+  // answer is the whole of General, so a slower, older one must not land last.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const inTurn = useCallback(<T>(work: () => Promise<T>): Promise<T> => {
+    const turn = queue.current.then(work, work);
+    queue.current = turn.catch(() => {});
+    return turn;
+  }, []);
+
   /** Throws if the server refuses, so the form stays as it is. */
   const save = useCallback(
-    async (change: GeneralSettingsSavePayload): Promise<void> => {
-      const saved = await saveGeneral(change);
-      await mutate(saved, { revalidate: false });
-      // The world's name and who the console is are in `/kazusa/world`; the
-      // console's chat is another once it wears someone else.
-      await Promise.all([mutateAny(WORLD_KEY), mutateAny(chatsKey())]);
-    },
-    [mutate, mutateAny],
+    (change: GeneralSettingsSavePayload): Promise<void> =>
+      inTurn(async () => {
+        const saved = await saveGeneral(change);
+        await mutate(saved, { revalidate: false });
+        // The world's name and who the console is are in `/kazusa/world`; the
+        // console's chat is another once it wears someone else.
+        await Promise.all([mutateAny(WORLD_KEY), mutateAny(chatsKey())]);
+      }),
+    [inTurn, mutate, mutateAny],
   );
 
-  return { enabled, data: resource.data, error: resource.error, save };
+  /** The world's cover or display picture: a new one, or `null` for none. */
+  const setPicture = useCallback(
+    (kind: WorldPictureKind, file: Blob | null): Promise<void> =>
+      inTurn(async () => {
+        const saved = file
+          ? await uploadWorldPicture(kind, file)
+          : await removeWorldPicture(kind);
+        await mutate(saved, { revalidate: false });
+      }),
+    [inTurn, mutate],
+  );
+
+  return {
+    enabled,
+    data: resource.data,
+    error: resource.error,
+    save,
+    setPicture,
+  };
 }

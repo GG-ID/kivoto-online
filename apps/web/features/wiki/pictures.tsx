@@ -24,7 +24,22 @@ import { TextField } from "@/ui/field";
 import { FileDrop, FileDropTrigger as FileInputTrigger } from "@/ui/file-drop";
 import { failureText } from "./failure";
 
-const ACCEPT = [...WIKI_PICTURE_TYPES];
+/** What a picture may be and weigh; the Wiki's own by default. */
+export type PictureLimits = {
+  readonly types: readonly string[];
+  readonly maxBytes: number;
+};
+const WIKI: PictureLimits = {
+  types: WIKI_PICTURE_TYPES,
+  maxBytes: WIKI_MAX_PICTURE_BYTES,
+};
+const TYPE_NAMES: Readonly<Record<string, string>> = {
+  "image/webp": "WebP",
+  "image/png": "PNG",
+  "image/jpeg": "JPEG",
+  "image/gif": "GIF",
+  "image/avif": "AVIF",
+};
 
 /** A quiet checkerboard, so a cut-out figure reads as one whole. */
 const CHECKER =
@@ -37,21 +52,24 @@ const CHECKER =
 function PictureDrop({
   onFile,
   disabled,
+  limits = WIKI,
   children,
 }: {
   onFile: (file: File) => void;
   disabled?: boolean;
+  limits?: PictureLimits;
   children: (state: { dragging: boolean }) => ReactNode;
 }) {
+  const names = limits.types.map((type) => TYPE_NAMES[type] ?? type);
   return (
     <FileDrop
-      accept={ACCEPT}
-      maxSize={WIKI_MAX_PICTURE_BYTES}
+      accept={limits.types}
+      maxSize={limits.maxBytes}
       disabled={disabled}
       onFile={onFile}
       onReject={() =>
         toast.error("That picture can't go in", {
-          description: "Use a WebP, PNG, JPEG, GIF or AVIF of at most 20 MB.",
+          description: `Use a ${names.slice(0, -1).join(", ")} or ${names.at(-1)} of at most ${Math.round(limits.maxBytes / 1024 / 1024)} MB.`,
         })
       }
     >
@@ -84,6 +102,7 @@ export function PictureTile({
   fit = "whole",
   editable,
   confirmRemove = true,
+  limits,
   onReplace,
   onRemove,
   children,
@@ -99,6 +118,8 @@ export function PictureTile({
   editable: boolean;
   /** Ask before removing; off where Cancel takes it back. */
   confirmRemove?: boolean;
+  /** What a picture may be and weigh, when not what the Wiki takes. */
+  limits?: PictureLimits;
   onReplace: (file: File) => Promise<void>;
   onRemove: () => Promise<void>;
   children?: ReactNode;
@@ -169,6 +190,7 @@ export function PictureTile({
       {editable ? (
         <PictureDrop
           disabled={busy}
+          limits={limits}
           onFile={(file) => run(() => onReplace(file))}
         >
           {({ dragging }) => picture(dragging)}
@@ -196,15 +218,22 @@ export function PictureTile({
 export function DropTile({
   label,
   aspect = "aspect-square",
+  limits,
   onFile,
 }: {
   label: string;
   aspect?: string;
+  /** What a picture may be and weigh, when not what the Wiki takes. */
+  limits?: PictureLimits;
   onFile: (file: File) => Promise<void>;
 }) {
   const [busy, run] = useBusy();
   return (
-    <PictureDrop disabled={busy} onFile={(file) => run(() => onFile(file))}>
+    <PictureDrop
+      disabled={busy}
+      limits={limits}
+      onFile={(file) => run(() => onFile(file))}
+    >
       {({ dragging }) => (
         <div className="flex flex-col gap-1.5">
           <FileInputTrigger
