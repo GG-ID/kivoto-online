@@ -161,6 +161,36 @@ function installForTarget(stage, target) {
   );
 }
 
+/**
+ * Files in the installed packages that nothing runs: source maps, type
+ * declarations, and READMEs and changelogs. A third of `node_modules`'s files,
+ * and on Windows every file costs the installer, and Defender's scan of it,
+ * time. OpenClaw's Markdown stays: it reads its docs.
+ */
+function pruneModules(stage) {
+  const modules = path.join(stage, "node_modules");
+  const unused = (relative) => {
+    const name = path.basename(relative).toLowerCase();
+    if (name.endsWith(".map") || /\.d\.[cm]?ts$/.test(name)) return true;
+    return (
+      /^(readme|changelog|history)([.-].*)?\.md$/.test(name) &&
+      !relative.startsWith(`openclaw${path.sep}`)
+    );
+  };
+  let removed = 0;
+  for (const entry of readdirSync(modules, {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    if (!entry.isFile()) continue;
+    const file = path.join(entry.parentPath, entry.name);
+    if (!unused(path.relative(modules, file))) continue;
+    rmSync(file);
+    removed++;
+  }
+  console.log(`Pruned ${removed} files nothing runs from node_modules`);
+}
+
 async function download(url, file) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
@@ -389,6 +419,17 @@ function buildInstaller(stage, version) {
   // use. A chosen folder may hold other things, so only what's installed is ever
   // removed. `cmd /k` keeps the window open to show any error; /d skips the
   // user's shell AutoRun, and /v:off preserves exclamation marks in the path.
+  //
+  // The files go in as one tar that Windows' own tar.exe unpacks: Defender
+  // scans each file an unsigned installer creates hard (0.9.0's 68,610 took
+  // 222 s at 3.6 cores of scanning), and Microsoft-signed tar.exe's lightly
+  // (57 s), even when the installer starts it. Uncompressed, so the installer's
+  // LZMA still compresses it.
+  const tarball = path.join(DIST, "kazusa.tar");
+  run("tar", ["--no-xattrs", "-cf", tarball, "-C", stage, "."], DIST, {
+    ...process.env,
+    COPYFILE_DISABLE: "1",
+  });
   writeFileSync(
     script,
     `Unicode true
@@ -488,7 +529,21 @@ Section
   !insertmacro WaitUntilStopped
   !insertmacro RemoveAppFiles
   SetOutPath "$INSTDIR"
-  File /r "${stage}/*.*"
+  IfFileExists "$SYSDIR\\tar.exe" haveTar
+  MessageBox MB_ICONEXCLAMATION "Kazusa needs Windows 10 version 1803 or later, which comes with tar. Update Windows, then run this again." /SD IDOK
+  Abort "Windows has no tar."
+  haveTar:
+  DetailPrint "Unpacking Kazusa's files..."
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\\kazusa.tar" "${tarball}"
+  nsExec::ExecToStack '"$SYSDIR\\tar.exe" -xf "$PLUGINSDIR\\kazusa.tar" -C "$INSTDIR"'
+  Pop $0
+  Pop $1
+  Delete "$PLUGINSDIR\\kazusa.tar"
+  StrCmp $0 "0" unpacked
+  MessageBox MB_ICONEXCLAMATION "Kazusa couldn't unpack its files: $1" /SD IDOK
+  Abort "tar failed."
+  unpacked:
   WriteUninstaller "$INSTDIR\\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\\Kazusa.lnk" "$SYSDIR\\cmd.exe" '${launch}' "$INSTDIR\\Kazusa.ico" 0
   CreateShortcut "$DESKTOP\\Kazusa.lnk" "$SYSDIR\\cmd.exe" '${launch}' "$INSTDIR\\Kazusa.ico" 0
@@ -522,6 +577,7 @@ SectionEnd
     ...process.env,
     LC_ALL: "en_US.UTF-8",
   });
+  rmSync(tarball, { force: true });
   return output;
 }
 
@@ -607,6 +663,9 @@ function buildDiskImage(stage, version) {
   writeFileSync(launcher, launcherScript());
   chmodSync(launcher, 0o755);
   symlinkSync("/Applications", path.join(root, "Applications"));
+  // Made plain, then converted: `create` straight to LZMA keeps the empty
+  // space it sized the volume with, twice the size of the converted image.
+  const plain = path.join(DIST, "Kazusa-plain.dmg");
   run(
     "hdiutil",
     [
@@ -617,11 +676,19 @@ function buildDiskImage(stage, version) {
       root,
       "-ov",
       "-format",
-      "UDZO",
-      output,
+      "UDRO",
+      plain,
     ],
     DIST,
   );
+  // LZMA: a third of zlib's (UDZO) size, for a copy into Applications about
+  // 9 s slower. Every Mac it runs on (Apple silicon, macOS 11 on) opens it.
+  run(
+    "hdiutil",
+    ["convert", plain, "-format", "ULMO", "-ov", "-o", output],
+    DIST,
+  );
+  rmSync(plain, { force: true });
   removeTree(root);
   return output;
 }
@@ -642,6 +709,7 @@ mkdirSync(stage, { recursive: true });
 stageTrackedFiles(stage);
 buildFrontend(stage);
 installForTarget(stage, target);
+pruneModules(stage);
 await stageNode(stage, target);
 await stageGit(stage, target);
 stageAppIcon(stage, target);
