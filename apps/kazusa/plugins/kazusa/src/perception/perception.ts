@@ -1277,15 +1277,24 @@ export class Perception {
    * arrive as deadline stimuli or brain ends, so only `notBefore` needs a
    * timer; the poll cap absorbs clock speed changes and advances.
    */
-  private armReadiness(agentId: string, items: readonly PendingItem[]): void {
+  private armReadiness(
+    agentId: string,
+    items: readonly PendingItem[],
+    /** A sim time to look again at as well, such as a gather's end. */
+    at?: number,
+  ): void {
     const existing = this.readinessTimers.get(agentId);
     if (existing) clearTimeout(existing);
     this.readinessTimers.delete(agentId);
     const { simTime, speed } = this.deps.clock.now();
-    const times = items.flatMap((item) => [
-      ...(item.until?.notBefore === undefined ? [] : [item.until.notBefore]),
-      ...(item.timestamp > simTime ? [item.timestamp] : []),
-    ]);
+    const times = [
+      ...items.flatMap((item) => [
+        ...(item.until?.notBefore === undefined ? [] : [item.until.notBefore]),
+        ...(item.timestamp > simTime ? [item.timestamp] : []),
+      ]),
+      // Already due (a drain took longer than the wait): look again at once.
+      ...(at !== undefined ? [at] : []),
+    ];
     if (!times.length || this.lifetime.signal.aborted) return;
     const wait =
       speed > 0
@@ -1350,9 +1359,10 @@ export class Perception {
       );
       const busy = Boolean(state.brainRun || state.deliveries?.length);
       const now = this.deps.clock.time();
-      const happened = this.batch(
-        available.filter((item) => !item.action && item.timestamp <= now),
+      const unjudged = available.filter(
+        (item) => !item.action && item.timestamp <= now,
       );
+      const happened = this.batch(unjudged);
       // A foreseen stimulus is kept only if it still happens now.
       const unconfirmed = new Set<string>();
       for (const item of happened) {
@@ -1387,7 +1397,31 @@ export class Perception {
           )
         : [];
       const queuedReview = review.length > 0;
-      const fresh = queuedReview ? review : happened;
+      // Mid-turn, what is heard close together is judged together: the first
+      // line waits `midTurnGatherMs` for what follows it (most often the rest
+      // of one person's bubbles), and everything heard by then is one
+      // decision instead of one each. Lines in the chat they are typing into
+      // are judged at once, on their own, so they can still stop what they
+      // type; the rest keep gathering.
+      const midTurn = busy && !queuedReview && !systemAgent;
+      const typedInto = midTurn
+        ? this.batch(
+            this.onScreen(agentId, unjudged).filter((item) => !item.foreseen),
+          )
+        : [];
+      const gatherUntil =
+        midTurn && happened.length
+          ? Math.min(...happened.map((item) => item.timestamp)) +
+            this.config.midTurnGatherMs
+          : undefined;
+      const gathering = gatherUntil !== undefined && gatherUntil > now;
+      const fresh = queuedReview
+        ? review
+        : typedInto.length
+          ? typedInto
+          : gathering
+            ? []
+            : happened;
       if (!fresh.length) {
         // The steer queue goes into the running turn whole. A send under way
         // carries it back with its result; otherwise the host takes it, one
@@ -1402,8 +1436,18 @@ export class Perception {
             await this.save(agentId, state);
             continue;
           }
-          if (!state.deliveries?.some((delivery) => delivery.mode === "steer"))
+          if (
+            !state.deliveries?.some((delivery) => delivery.mode === "steer")
+          ) {
+            // What is still gathering is looked at again when the gather ends.
+            if (gathering)
+              this.armReadiness(
+                agentId,
+                available.filter((item) => item.timestamp > now),
+                gatherUntil,
+              );
             return this.reserve(agentId, state, steer, "steer");
+          }
         }
         await this.save(agentId, state);
         if (busy || !available.length) {
@@ -1412,6 +1456,7 @@ export class Perception {
           this.armReadiness(
             agentId,
             available.filter((item) => item.timestamp > now),
+            gathering ? gatherUntil : undefined,
           );
           return;
         }

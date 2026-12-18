@@ -127,6 +127,7 @@ function setup(options: SetupOptions = {}) {
   } = options;
   const config = PERCEPTION_CONFIG.parse({
     coalesceWindowMs: 0, // synchronous draining for most tests
+    midTurnGatherMs: 0,
     ...configOptions,
   });
 
@@ -1657,6 +1658,124 @@ describe("Perception Universal Gate with Jev Decision Model", () => {
   // 2. Busy Brain categorical decisions
   // =========================================================================
   describe("Busy Brain categorical choices", () => {
+    const answering = (h: ReturnType<typeof setup>, choice: string) =>
+      h.evaluateDecision.mockResolvedValue({
+        status: "ok",
+        result: {
+          answers: {
+            attention_allocation: { type: "choice", choice },
+            wake_decision: { type: "choice", choice: "WAKE" },
+          },
+        },
+      });
+    const heardAt = (id: string, at: number) => ({
+      ...stimulus(id),
+      timestamp: at,
+    });
+    const judgedIds = (h: ReturnType<typeof setup>) =>
+      vi
+        .mocked(h.evaluateDecision)
+        .mock.calls.map(([batch]) =>
+          (
+            batch.state as { incomingBundle: { id: string }[] }
+          ).incomingBundle.map((item) => item.id),
+        );
+
+    it("gathers what is heard mid-turn and judges it in one decision", async () => {
+      const h = setup({ midTurnGatherMs: 10_000 });
+      await h.router.started("alice", "run-1");
+      answering(h, "QUEUE_NEXT");
+      await h.router.receive("alice", heardAt("a", NOW));
+      h.setTime(NOW + 6_000);
+      await h.router.receive("alice", heardAt("b", NOW + 6_000));
+      expect(h.evaluateDecision).not.toHaveBeenCalled();
+      // Ten seconds after the first line: both, in one decision.
+      h.setTime(NOW + 10_000);
+      await h.router.drain("alice");
+      expect(judgedIds(h)).toEqual([["a", "b"]]);
+      expect(h.snapshot().pending.map((item) => item.action)).toEqual([
+        "QUEUE_NEXT",
+        "QUEUE_NEXT",
+      ]);
+      // A line after that starts a gather of its own.
+      h.setTime(NOW + 15_000);
+      await h.router.receive("alice", heardAt("c", NOW + 15_000));
+      h.setTime(NOW + 25_000);
+      await h.router.drain("alice");
+      expect(judgedIds(h)).toEqual([["a", "b"], ["c"]]);
+    });
+
+    it("judges a gather when its time comes, by itself", async () => {
+      const h = setup({ midTurnGatherMs: 10_000 });
+      // A thousand times faster: ten seconds of world time is 10 ms.
+      h.setSpeed(1_000);
+      await h.router.started("alice", "run-1");
+      answering(h, "QUEUE_NEXT");
+      await h.router.receive("alice", heardAt("a", NOW));
+      expect(h.evaluateDecision).not.toHaveBeenCalled();
+      h.setTime(NOW + 10_000);
+      await vi.waitFor(() => expect(judgedIds(h)).toEqual([["a"]]));
+    });
+
+    it("judges at once a line in the chat they are typing into", async () => {
+      const h = setup({ midTurnGatherMs: 10_000 });
+      h.router.attachSpeech({
+        current: () => ({
+          sessionKey: "agent:alice:chat:direct:bob",
+          medium: "typing",
+          said: [],
+          unsaid: ["On my way"],
+        }),
+        interrupt: () => false,
+      });
+      await h.router.started("alice", "run-1");
+      answering(h, "QUEUE_NEXT");
+      await h.router.receive("alice", heardAt("a", NOW));
+      expect(judgedIds(h)).toEqual([["a"]]);
+    });
+
+    it("judges the chat they type into at once, alone, and lets the rest gather", async () => {
+      const h = setup({ midTurnGatherMs: 10_000, maxBatchSize: 2 });
+      h.router.attachSpeech({
+        current: () => ({
+          sessionKey: "agent:alice:chat:direct:bob",
+          medium: "typing",
+          said: [],
+          unsaid: ["On my way"],
+        }),
+        interrupt: () => false,
+      });
+      await h.router.started("alice", "run-1");
+      answering(h, "QUEUE_NEXT");
+      const club = (id: string) => ({
+        ...heardAt(id, NOW),
+        sessionKey: "agent:alice:chat:group:club",
+      });
+      await h.router.receive("alice", club("x"));
+      await h.router.receive("alice", club("y"));
+      expect(h.evaluateDecision).not.toHaveBeenCalled();
+      // Beyond the batch the club fills: still judged at once, on its own.
+      await h.router.receive("alice", heardAt("b", NOW));
+      expect(judgedIds(h)).toEqual([["b"]]);
+      h.setTime(NOW + 10_000);
+      await h.router.drain("alice");
+      expect(judgedIds(h)).toEqual([["b"], ["x", "y"]]);
+    });
+
+    it("hands a line still gathering when the turn ends to an idle judgment", async () => {
+      const h = setup({ midTurnGatherMs: 10_000 });
+      await h.router.started("alice", "run-1");
+      answering(h, "QUEUE_NEXT");
+      await h.router.receive("alice", heardAt("a", NOW));
+      expect(h.evaluateDecision).not.toHaveBeenCalled();
+      h.setTime(NOW + 3_000);
+      await h.router.ended("alice", "run-1", false);
+      expect(h.evaluateDecision).toHaveBeenCalledOnce();
+      expect(
+        Object.keys(vi.mocked(h.evaluateDecision).mock.calls[0][0].questions),
+      ).toEqual(["wake_decision"]);
+    });
+
     it("honors STEER during a low-focus task", async () => {
       const h = setup();
       await h.router.started("alice", "run-1");
@@ -2267,7 +2386,10 @@ describe("Perception Universal Gate with Jev Decision Model", () => {
           now: () => ({ simTime: NOW, speed: 1, formatted: "" }),
         },
         tasks: { lookup: async () => undefined },
-        config: PERCEPTION_CONFIG.parse({ coalesceWindowMs: 0 }),
+        config: PERCEPTION_CONFIG.parse({
+          coalesceWindowMs: 0,
+          midTurnGatherMs: 0,
+        }),
         assertCurrent: vi.fn(),
         deliver: h.deliver,
         evaluateDecision: h.evaluateDecision,
