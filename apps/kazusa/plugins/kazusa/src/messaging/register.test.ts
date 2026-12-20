@@ -979,7 +979,7 @@ describe("send_message SDK integration", () => {
   it("forwards what happens in others' chats to observers, wrapped as observed", async () => {
     const broadcast = vi.fn();
     const h = await setup(
-      {},
+      { user: { id: "user:sensei", name: "Sensei" } },
       {
         observer: true,
         broadcaster: { broadcast, subscribe: vi.fn(() => () => {}) } as never,
@@ -998,7 +998,7 @@ describe("send_message SDK integration", () => {
     });
     expect(observed()).toEqual(
       expect.arrayContaining([
-        { type: "chats" },
+        { type: "chats", chatId: theirs.chatId },
         expect.objectContaining({
           type: "message",
           chatId: theirs.chatId,
@@ -1011,22 +1011,46 @@ describe("send_message SDK integration", () => {
       expect.objectContaining({ type: "typing", isTyping: true }),
     );
 
-    // The player's own chats reach them by the audience-filtered stream.
+    // The player's own chats reach them by the audience-filtered stream, and
+    // a chat a person is in is never named to someone watching.
     broadcast.mockClear();
     const mine = await h.messaging.send("user:sensei", "Sensei", {
       requestId: "player",
       members: ["alice"],
       text: "hello",
     });
-    expect(observed().map((event) => event.type)).toEqual(["chats"]);
+    expect(observed()).toEqual([]);
     await h.messaging.setTyping(
       "alice",
       "Alice",
       "agent:alice:chat:direct:user:sensei",
       "typing",
     );
-    expect(observed().map((event) => event.type)).toEqual(["chats"]);
+    expect(observed()).toEqual([]);
     expect(mine.chatId).toBeDefined();
+
+    // One everyone could see that a person joins is named once, so it leaves
+    // their lists; after that, nothing more of it.
+    const group = await h.messaging.send("alice", "Alice", {
+      requestId: "group",
+      members: ["bob", "carol"],
+      title: "Study",
+      text: "hi",
+    });
+    broadcast.mockClear();
+    await h.messaging.manageChat("alice", {
+      action: "add_members",
+      sessionKey: group.sessionKey,
+      members: ["user:sensei"],
+    });
+    expect(observed()).toEqual([{ type: "chats", chatId: group.chatId }]);
+    broadcast.mockClear();
+    await h.messaging.manageChat("alice", {
+      action: "rename",
+      sessionKey: group.sessionKey,
+      title: "Study hall",
+    });
+    expect(observed()).toEqual([]);
   });
 
   it("serves observed chats and any chat's history only when observing is on", async () => {
@@ -1088,6 +1112,39 @@ describe("send_message SDK integration", () => {
       }),
     ]);
     expect(parsedChats.chats[1]).not.toHaveProperty("sessionKey");
+    expect(parsedChats.hasMore).toBe(false);
+
+    // A page at a time, newest first, each after the last one's cursor.
+    const list = async (query: string) =>
+      ObservedChatsResponseSchema.parse(
+        await get("/kazusa/observe/chats", `/kazusa/observe/chats?${query}`),
+      );
+    const first = await list("limit=1");
+    expect(first.chats.map((chat) => chat.id)).toEqual([older.chatId]);
+    expect(first).toMatchObject({ hasMore: true });
+    const second = await list(
+      `limit=1&before=${encodeURIComponent(first.nextCursor ?? "")}`,
+    );
+    expect(second.chats.map((chat) => chat.id)).toEqual([theirs.chatId]);
+    expect(second.hasMore).toBe(false);
+    expect(second).not.toHaveProperty("nextCursor");
+    // Filtered on the server, so a page is all matches.
+    expect((await list("member=bob")).chats.map((c) => c.id)).toEqual([
+      theirs.chatId,
+    ]);
+    expect((await list("anyOf=bob,dave")).chats.map((c) => c.id)).toEqual([
+      theirs.chatId,
+    ]);
+    expect((await list("query=BETWEEN")).chats.map((c) => c.id)).toEqual([
+      theirs.chatId,
+    ]);
+    expect(
+      (await list("query=Bobby&named=bob")).chats.map((c) => c.id),
+    ).toEqual([theirs.chatId]);
+    expect((await list("type=huddle")).chats).toEqual([]);
+    expect(
+      (await list(`ids=${theirs.chatId},nope`)).chats.map((c) => c.id),
+    ).toEqual([theirs.chatId]);
     expect(
       MessagesResponseSchema.parse(
         await get(

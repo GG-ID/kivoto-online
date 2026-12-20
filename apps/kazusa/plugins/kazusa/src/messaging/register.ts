@@ -1,4 +1,4 @@
-import { isGuest, isOutsider } from "../identity.ts";
+import { isGuest, isOutsider, isUser } from "../identity.ts";
 import { personLabel } from "../person-label.ts";
 import { formatClock } from "../context-engine/format.ts";
 import { createConsole } from "../console.ts";
@@ -504,11 +504,18 @@ export function registerMessaging(
       // both ways: joining one leaves this list.
       const theirs = (audience: readonly string[]) =>
         deps.player.owns(audience);
+      // A chat a person is in is never named to someone watching, unless
+      // they could see it until now: it leaves their lists. The person hears
+      // of their own by their own stream.
       if (event.type === "chats") {
-        deps.broadcaster?.broadcast({
-          type: "observed",
-          event: { type: "chats" },
-        });
+        const seen =
+          !event.members.some(isUser) ||
+          (event.previous !== undefined && !event.previous.some(isUser));
+        if (seen)
+          deps.broadcaster?.broadcast({
+            type: "observed",
+            event: { type: "chats", chatId: event.chatId },
+          });
       } else if (event.type === "typing") {
         if (!theirs(event.audience))
           deps.broadcaster?.broadcast({
