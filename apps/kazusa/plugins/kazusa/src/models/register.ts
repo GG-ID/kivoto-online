@@ -12,7 +12,13 @@ import { characterName } from "../identity.ts";
 import { adminCall } from "../providers/http.ts";
 import { providerKeyConfigured } from "../providers/keys.ts";
 import { modelsConfig } from "./config.ts";
-import { catalogModels, registerModelsHttp, unpickedModel } from "./http.ts";
+import {
+  catalogModels,
+  consoleDefault,
+  pendingProviders,
+  registerModelsHttp,
+  unpickedModel,
+} from "./http.ts";
 import {
   createModelSelection,
   openModelStore,
@@ -22,12 +28,13 @@ import {
 import { createStartingModel, startingModel } from "./starting.ts";
 
 /**
- * Re-reads of the catalog at Gateway start, until a chat model is served: a new
- * world's catalog fills in over the first seconds, and a big one's first reads
- * can fail outright ("Chat metadata access changed while preparing its
- * metadata. Retry the request.", 145 agents). About 15 s in all, and a first
- * turn waits for it. Asking with `refresh: true` instead stopped the whole
- * process tree through `callGatewayFromCli` (both seen live, 2026-11-04).
+ * Re-reads of the catalog at Gateway start, until a chat model is served, and
+ * the console's while a provider is still pending: a new world's catalog fills
+ * in over the first seconds, and a big one's first reads can fail outright
+ * ("Chat metadata access changed while preparing its metadata. Retry the
+ * request.", 145 agents). About 15 s in all, and a first turn waits for it.
+ * Asking with `refresh: true` instead stopped the whole process tree through
+ * `callGatewayFromCli` (both seen live, 2026-11-04).
  */
 const START_RETRY_MS = [0, 1000, 2000, 4000, 8000];
 
@@ -60,6 +67,7 @@ export function registerModels(
   const selection = createModelSelection(store);
   const config = modelsConfig(api.pluginConfig);
   const starting = createStartingModel(store, config);
+  const consoleStarting = createStartingModel(store, config, "console");
 
   const isConfigured = (modelRef?: string): boolean => {
     const ref = modelRef ? splitModelRef(modelRef) : undefined;
@@ -71,11 +79,11 @@ export function registerModels(
     const override = (await selection.overrides(agentId)).model;
     if (override && isConfigured(override)) return override;
 
+    const own = resolveAgentConfig(config, agentId)?.model !== undefined;
     const fallback =
+      consoleDefault(config, agentId, await consoleStarting.current()) ??
       (await selection.read()).model ??
-      (resolveAgentConfig(config, agentId)?.model !== undefined
-        ? undefined
-        : await starting.current());
+      (own ? undefined : await starting.current());
 
     if (!override) {
       if (fallback && !isConfigured(fallback)) {
@@ -127,16 +135,23 @@ export function registerModels(
     let failure: Error | undefined;
     for (const wait of START_RETRY_MS) {
       await sleep(wait);
+      let pending: readonly string[];
       try {
-        models = catalogModels(
-          await call("models.list", { agentId, view: "all" }),
-        );
+        const payload = await call("models.list", { agentId, view: "all" });
+        models = catalogModels(payload);
+        pending = pendingProviders(payload);
         failure = undefined;
       } catch (error) {
         failure = error instanceof Error ? error : new Error(String(error));
         continue;
       }
-      if (startingModel(models, config)) break;
+      // The console's default may be at a provider still being asked; a world
+      // whose providers serve none of it doesn't wait.
+      if (
+        startingModel(models, config) &&
+        (startingModel(models, config, "console") || !pending.length)
+      )
+        break;
     }
     // Only when the last read failed too: an earlier catalog is still news.
     if (failure && !models.length) throw failure;
@@ -148,9 +163,13 @@ export function registerModels(
       async () => {
         const agentId = listAgentIds(currentConfig(api))[0];
         if (!agentId) return;
-        const ref = await starting.updateFrom(catalogAtStart(agentId));
+        const models = catalogAtStart(agentId);
+        const [ref, consoleRef] = await Promise.all([
+          starting.updateFrom(models),
+          consoleStarting.updateFrom(models),
+        ]);
         api.logger.info(
-          `Starting model: ${ref ?? "none of models.chat is served; OpenClaw's primary runs"}.`,
+          `Starting model: ${ref ?? "none of models.chat is served; OpenClaw's primary runs"}. Console: ${consoleRef ?? "none of models.console is served; it follows the world"}.`,
         );
       },
       (error) =>
@@ -160,7 +179,7 @@ export function registerModels(
     );
   });
 
-  registerModelsHttp(api, { selection, starting });
+  registerModelsHttp(api, { selection, starting, consoleStarting });
   return {
     ...selection,
     model,

@@ -87,6 +87,134 @@ describe("registerModels", () => {
     expect(await hook({}, { sessionKey: "agent:airi:brain" })).toBeUndefined();
   });
 
+  it("runs the console on its own default before the world's pick", async () => {
+    const config = {
+      agents: { defaults: { systemAgent: { agentId: "console" } } },
+    };
+    const agents: Record<string, ModelSelection> = {
+      starting: { model: "openrp/venice/google-gemma-4-31b-it" },
+      "starting-console": { model: "openrp/zai/glm-5.3" },
+    };
+    const hook = setup(
+      { model: "venice/google-gemma-4-31b-it" },
+      agents,
+      config,
+    );
+    expect(await hook({}, { sessionKey: "agent:console:brain" })).toEqual({
+      providerOverride: "openrp",
+      modelOverride: "zai/glm-5.3",
+    });
+    expect(await hook({}, { sessionKey: "agent:airi:brain" })).toEqual({
+      providerOverride: "venice",
+      modelOverride: "google-gemma-4-31b-it",
+    });
+    // Its own pick still wins.
+    agents["agent:console"] = { model: "venice/google-gemma-4-31b-it" };
+    resetStateCaches();
+    expect(await hook({}, { sessionKey: "agent:console:brain" })).toEqual({
+      providerOverride: "venice",
+      modelOverride: "google-gemma-4-31b-it",
+    });
+  });
+
+  it("works out the console's default at start, with the world's", async () => {
+    const call = vi.fn().mockResolvedValue({
+      models: [
+        {
+          id: "venice/google-gemma-4-31b-it",
+          name: "Gemma 4 31B",
+          provider: "openrp",
+          available: true,
+        },
+        {
+          id: "zai/glm-5.3",
+          name: "GLM 5.3",
+          provider: "openrp",
+          available: true,
+        },
+      ],
+    });
+    const config = {
+      agents: {
+        entries: { console: {}, arona: {} },
+        defaults: { systemAgent: { agentId: "console" } },
+      },
+    };
+    const hook = setup({}, {}, config, call);
+    await hook.hooks.gateway_start?.({}, {});
+    expect(await hook({}, { sessionKey: "agent:console:brain" })).toEqual({
+      providerOverride: "openrp",
+      modelOverride: "zai/glm-5.3",
+    });
+    expect(await hook({}, { sessionKey: "agent:arona:brain" })).toEqual({
+      providerOverride: "openrp",
+      modelOverride: "venice/google-gemma-4-31b-it",
+    });
+  });
+
+  it("waits for the console's default while a provider is still pending", async () => {
+    vi.useFakeTimers();
+    const gemma = {
+      id: "venice/google-gemma-4-31b-it",
+      name: "Gemma 4 31B",
+      provider: "openrp",
+      available: true,
+    };
+    const glm = {
+      id: "glm-5.3",
+      name: "GLM 5.3",
+      provider: "zai",
+      available: true,
+    };
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ models: [gemma], pendingProviders: ["zai"] })
+      .mockResolvedValue({ models: [gemma, glm] });
+    const config = {
+      agents: {
+        entries: { console: {} },
+        defaults: { systemAgent: { agentId: "console" } },
+      },
+    };
+    const hook = setup({}, {}, config, call);
+    await hook.hooks.gateway_start?.({}, {});
+    const turn = hook({}, { sessionKey: "agent:console:brain" });
+    await vi.runAllTimersAsync();
+    expect(await turn).toEqual({
+      providerOverride: "zai",
+      modelOverride: "glm-5.3",
+    });
+    expect(call).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it("doesn't wait for a console default no provider serves", async () => {
+    const call = vi.fn().mockResolvedValue({
+      models: [
+        {
+          id: "venice/google-gemma-4-31b-it",
+          name: "Gemma 4 31B",
+          provider: "openrp",
+          available: true,
+        },
+      ],
+    });
+    const config = {
+      agents: {
+        entries: { console: {} },
+        defaults: { systemAgent: { agentId: "console" } },
+      },
+    };
+    const hook = setup({}, {}, config, call);
+    await hook.hooks.gateway_start?.({}, {});
+    // No console default: it follows the world.
+    expect(await hook({}, { sessionKey: "agent:console:brain" })).toEqual({
+      providerOverride: "openrp",
+      modelOverride: "venice/google-gemma-4-31b-it",
+    });
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
   it("says the world's model: picked, else starting, else OpenClaw's primary", async () => {
     const primary = {
       agents: { defaults: { model: { primary: "venice/qwen3" } } },
