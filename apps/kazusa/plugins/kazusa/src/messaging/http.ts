@@ -201,6 +201,8 @@ export function registerMessagingHttp(
     readonly observer?: boolean;
     /** Serve `/kazusa/sent-picture/send`, describing each picture first. */
     readonly pictures?: SentPictures;
+    /** The person at the keyboard sent something. */
+    readonly onSent?: () => Promise<void>;
   },
 ): void {
   const getConfig = () => currentConfig(api);
@@ -416,6 +418,7 @@ export function registerMessagingHttp(
       roster(),
       actor.id !== operator.id,
     );
+    await options?.onSent?.();
     sendJson(res, 200, {
       chatId: result.chatId,
       sessionKey: result.sessionKey,
@@ -449,6 +452,8 @@ export function registerMessagingHttp(
         roster(),
         byPlayer,
       );
+      // The picture was sent, whatever happens to its words.
+      await options?.onSent?.();
       // Its words go in the same request, so they follow it into the chat it
       // went to, said by whoever sent it, even if the player switches meanwhile.
       const words = caption?.trim();
