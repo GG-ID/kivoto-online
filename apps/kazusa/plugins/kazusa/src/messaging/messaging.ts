@@ -2700,6 +2700,26 @@ export class Messaging {
   }
 
   /**
+   * The conversations in person, over or not, in which they and someone else
+   * said or were sent a line since `since` (sim time), by their address, the
+   * latest first. `inbox` and `huddles` list only what they are in now, so a
+   * talk that ended a minute ago was in neither. In v8 Serika said "I'm
+   * leaving!", the talk ended, and the next one with the same people showed her
+   * none of it.
+   */
+  async talkedInPerson(agentId: string, since: number): Promise<string[]> {
+    PARTICIPANT_ID.parse(agentId);
+    await this.ready();
+    return this.deps.store
+      .sharedSince(agentId, since, "huddle:")
+      .map((chatId) =>
+        isOutsider(agentId)
+          ? `chat:${chatId}`
+          : `agent:${agentId}:chat:${chatId}`,
+      );
+  }
+
+  /**
    * The brain was shown these stimuli (`keys`, as Perception keys them). In a
    * text chat everything up to the latest of them is read, as opening a chat
    * shows everything above it; face to face only the lines taken in are, since

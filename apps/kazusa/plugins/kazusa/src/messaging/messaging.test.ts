@@ -2413,6 +2413,68 @@ describe("chats awaiting a reply", () => {
     expect(await h.messaging.huddles("bob")).toEqual([as("bob")]);
     expect(await h.messaging.huddles("carol")).toEqual([]);
   });
+
+  it("lists a conversation in person they spoke in after it is over", async () => {
+    // v8: Serika said "I'm leaving!", the talk ended, and a minute later the
+    // next one with the same people showed her none of it.
+    const h = setup();
+    h.places.set("alice", "club").set("bob", "club");
+    const huddle = await h.messaging.send("alice", "ALICE", {
+      text: "Fine! I'm leaving!",
+      requestId: "aloud",
+      members: ["bob"],
+      aloud: true,
+    });
+    await h.send();
+    await h.messaging.leavePlace("alice", "ALICE", "club", {
+      toward: "Main Gate",
+      at: NOW,
+    });
+    expect(await h.messaging.huddles("alice")).toEqual([]);
+    expect(await h.messaging.talkedInPerson("alice", NOW - 3_600_000)).toEqual([
+      huddle.sessionKey,
+    ]);
+    expect(await h.messaging.talkedInPerson("bob", NOW - 3_600_000)).toEqual([
+      huddle.sessionKey.replace("agent:alice:", "agent:bob:"),
+    ]);
+    // Its tail is still theirs to read: what they said, and nothing said
+    // there once they had gone.
+    await h.messaging.send("bob", "BOB", {
+      text: "Finally.",
+      requestId: "after",
+      aloud: true,
+    });
+    await h.send();
+    const tail = (
+      await h.messaging.recentLines("alice", [huddle.sessionKey], NOW, [], {
+        closedChunks: 2,
+        minutes: 60,
+        maxTokens: 2_000,
+      })
+    ).map((line) => line.text);
+    expect(tail).toContain("Fine! I'm leaving!");
+    expect(tail).not.toContain("Finally.");
+    // Not from before the time asked for, and not for someone who wasn't there.
+    expect(await h.messaging.talkedInPerson("alice", NOW + 1)).toEqual([]);
+    expect(await h.messaging.talkedInPerson("carol", NOW - 3_600_000)).toEqual(
+      [],
+    );
+  });
+
+  it("counts a conversation in person with a player who only listened", async () => {
+    const h = setup();
+    h.places.set("alice", "club").set("user:sensei", "club");
+    const huddle = await h.messaging.send("alice", "ALICE", {
+      text: "You're still here?",
+      requestId: "aloud",
+      members: ["user:sensei"],
+      aloud: true,
+    });
+    await h.send();
+    expect(await h.messaging.talkedInPerson("alice", NOW - 3_600_000)).toEqual([
+      huddle.sessionKey,
+    ]);
+  });
 });
 
 describe("read receipts", () => {
@@ -3193,6 +3255,7 @@ describe("the floor", () => {
     expect(await h.messaging.huddles("alice", { withOthers: true })).toEqual(
       [],
     );
+    expect(await h.messaging.talkedInPerson("alice", 0)).toEqual([]);
     // Someone joins: now it is a conversation, with nobody else talking.
     h.places.set("bob", "club");
     await h.messaging.speak("bob", "BOB", {

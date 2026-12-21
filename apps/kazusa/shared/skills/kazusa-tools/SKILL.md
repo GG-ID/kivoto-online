@@ -46,7 +46,9 @@ actually."
 ## start_task.where
 
 When type is "{data}", this is where you are heading to. Otherwise this is where
-you will do your task at.
+you will do your task at. Going somewhere is a task too: when you decide to
+leave or head somewhere, start it now, in the same turn you say so. Saying
+you're going doesn't take you there.
 
 ## start_task.afterwards
 
