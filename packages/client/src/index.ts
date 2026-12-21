@@ -1600,6 +1600,23 @@ export const BrainStepSchema = z.discriminatedUnion("type", [
 ]);
 export type BrainStep = z.infer<typeof BrainStepSchema>;
 
+/** Why a brain run failed. `at` is real time. */
+export const RunFailureSchema = z.object({
+  /** The host's own text: written for its tools, not for a player. */
+  error: z.string(),
+  at: z.number(),
+  /**
+   * Why, when it's known: OpenClaw's failover reason (`billing`, `auth`,
+   * `rate_limit`, `overloaded`, `server_error`, `timeout`, `context_overflow`,
+   * `model_not_found`, …), or `no_key` (nothing saved for the provider) or
+   * `tool_loop` (stopped repeating a failing tool).
+   */
+  reason: z.string().optional(),
+  /** The provider of the model that failed, by its id. */
+  provider: z.string().optional(),
+});
+export type RunFailure = z.infer<typeof RunFailureSchema>;
+
 /** One LLM call. Times here are real time: this is a debug view of the host. */
 export const BrainCallSchema = z.object({
   id: z.string(),
@@ -1622,6 +1639,8 @@ export const BrainTurnSchema = z.object({
   usage: BrainUsageSchema.optional(),
   /** Why the run failed, when no LLM call recorded it. */
   error: z.string().optional(),
+  /** Why the run failed, whatever recorded it, when it's the latest failure. */
+  failure: RunFailureSchema.optional(),
 });
 export type BrainTurn = z.infer<typeof BrainTurnSchema>;
 
@@ -1697,8 +1716,8 @@ export const CharacterStatusSchema = z.object({
    * think nothing of their own: no activity, desires holding still.
    */
   playedBy: z.string().optional(),
-  /** Why the latest run failed, until one gets through. `at` is real time. */
-  failure: z.object({ error: z.string(), at: z.number() }).optional(),
+  /** Why the latest run failed, until one gets through. */
+  failure: RunFailureSchema.optional(),
 });
 export type CharacterStatus = z.infer<typeof CharacterStatusSchema>;
 
