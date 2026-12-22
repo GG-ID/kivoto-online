@@ -1,0 +1,21 @@
+services:
+  kazusa:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: kivotos-online
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 5m
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      KAZUSA_WORLD: ${KAZUSA_WORLD:-https://github.com/f1yingbanana/kazusa-cute-and-funny-world-of-kivotos.git}
+      KAZUSA_PROVIDER: ${KAZUSA_PROVIDER:-openrp}
+      KAZUSA_PROVIDER_KEY: ${KAZUSA_PROVIDER_KEY:-}
+      KAZUSA_OWNER_TOKEN: ${KAZUSA_OWNER_TOKEN:?Set KAZUSA_OWNER_TOKEN in .env}
+    volumes:
+      - kazusa-world:/app/apps/kazusa/world
+
+volumes:
+  kazusa-world:
